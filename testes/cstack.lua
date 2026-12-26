@@ -1,5 +1,5 @@
 -- $Id: testes/cstack.lua $
--- See Copyright Notice in file all.lua
+-- See Copyright Notice in file lua.h
 
 
 local tracegc = require"tracegc"
@@ -80,6 +80,32 @@ do   -- bug in 5.4.0
 
   local st, msg = xpcall(stack, function () return "ok" end, lim)
   assert(not st and msg == "ok")
+  print("final count: ", count)
+end
+
+
+do    -- bug since 5.4.0
+  local count = 0
+  print("chain of 'coroutine.close'")
+  -- create N coroutines forming a list so that each one, when closed,
+  -- closes the previous one. (With a large enough N, previous Lua
+  -- versions crash in this test.)
+  local coro = false
+  for i = 1, 1000 do
+    local previous = coro
+    coro = coroutine.create(function()
+      local cc <close> = setmetatable({}, {__close=function()
+        count = count + 1
+        if previous then
+          assert(coroutine.close(previous))
+        end
+      end})
+      coroutine.yield()   -- leaves 'cc' pending to be closed
+    end)
+    assert(coroutine.resume(coro))  -- start it and run until it yields
+  end
+  local st, msg = coroutine.close(coro)
+  assert(not st and string.find(msg, "C stack overflow"))
   print("final count: ", count)
 end
 
@@ -166,6 +192,46 @@ if T then
   f()
   tracegc.start()
   print"+"
+end
+
+
+do
+  -- bug in 5.5.0: Stack overflow when adjusting varargs allow access to
+  -- unitialized varargs, resulting in invalid memory access. Beware
+  -- that this code is very fragile, as it requires a stack overflow
+  -- to happen in a very specific point; any change in the stack contents
+  -- can invalidate it.
+
+  local debug = require "debug"
+
+  -- binary search to find stack "size"
+  local i, j = 1, (1 << 22)
+  while j - i > 1 do
+    local m = (i + j) // 2
+    if pcall(table.unpack, {}, 1, m) then  -- no stack overflow?
+      i = m
+    else
+      j = m
+    end
+  end
+
+  -- Will raise an overflow when copying its fixed parameters
+  local function foo (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+                      _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+                      ...)
+  end
+
+  -- message handler
+  local function err (msg)
+    -- stack overflow entering 'foo'
+    assert(string.find(msg, "stack overflow") and
+           debug.getinfo(2, "n").name == "foo")
+    -- varargs not set yet: Access should return nil
+    return debug.getlocal(2, -10000) or 2001
+  end
+
+  local st, msg = xpcall(function () foo(table.unpack({}, 1, i - 40)) end, err)
+  assert(not st and msg == 2001)
 end
 
 print'OK'

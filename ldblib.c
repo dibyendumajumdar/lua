@@ -18,6 +18,7 @@
 
 #include "lauxlib.h"
 #include "lualib.h"
+#include "llimits.h"
 
 
 /*
@@ -35,6 +36,19 @@ static const char *const HOOKKEY = "_HOOKKEY";
 static void checkstack (lua_State *L, lua_State *L1, int n) {
   if (l_unlikely(L != L1 && !lua_checkstack(L1, n)))
     luaL_error(L, "stack overflow");
+}
+
+
+/*
+** Push thread L1 on L's stack. L1 must be the result of 'getthread'.
+*/
+static void pushthread (lua_State *L, lua_State *L1) {
+  if (L1 == L)
+    lua_pushthread(L);
+  else if (lua_isthread(L, 1))
+    lua_pushvalue(L, 1);
+  else  /* thread was replaced by a table; get it there */
+    lua_rawgetp(L, 1, L1);
 }
 
 
@@ -85,20 +99,44 @@ static int db_setuservalue (lua_State *L) {
 }
 
 
+static int restartGC (lua_State *L) {
+  lua_gc(L, LUA_GCRESTART);
+  return 0;
+}
+
 /*
-** Auxiliary function used by several library functions: check for
-** an optional thread as function's first argument and set 'arg' with
-** 1 if this argument is present (so that functions can skip it to
-** access their other arguments)
+** Get an optional thread as function's first argument. When operating
+** on a different thread, a finalizer can change that thread while it is
+** being inspected and, with that, invalidate some data.  (For instance,
+** the finalizer can close the thread and remove from its stack a
+** function being inspected.) To avoid this, this function stops the
+** collector when getting a different thread, and creates an object
+** that, when closed, restarts the collector.
 */
 static lua_State *getthread (lua_State *L, int *arg) {
-  if (lua_isthread(L, 1)) {
-    *arg = 1;
-    return lua_tothread(L, 1);
+  lua_State *L1 = lua_tothread(L, 1);
+  if (L1 == NULL) {
+    *arg = 0;  /* no thread argument */
+    return L;  /* function will operate over current thread */
+  }
+  else if  (L1 == L) {  /* thread argument is running thread? */
+    *arg = 1;  /* to skip thread argument */
+    return L;  /* function will operate over current thread */
   }
   else {
-    *arg = 0;
-    return L;  /* function will operate over current thread */
+    if (lua_gc(L, LUA_GCISRUNNING)) {
+      lua_createtable(L, 0, 2);  /* when closed, will restart the collector */
+      lua_pushcfunction(L, restartGC);
+      lua_setfield(L, -2, "__close");
+      lua_pushvalue(L, 1);  /* thread L1 */
+      lua_rawsetp(L, -2, L1);  /* anchor thread in the table (arbitrary key) */
+      lua_copy(L, -1, 1);  /* table goes into thread's slot */
+      lua_setmetatable(L, 1);  /* make table its own metatable */
+      lua_toclose(L, 1);  /* mark it to be closed */
+      lua_gc(L, LUA_GCSTOP);  /* stops the collector */
+    }
+    *arg = 1;  /* skip this one when checking other parameters */
+    return L1;
   }
 }
 
@@ -190,8 +228,10 @@ static int db_getinfo (lua_State *L) {
     settabsi(L, "ftransfer", ar.ftransfer);
     settabsi(L, "ntransfer", ar.ntransfer);
   }
-  if (strchr(options, 't'))
+  if (strchr(options, 't')) {
     settabsb(L, "istailcall", ar.istailcall);
+    settabsi(L, "extraargs", ar.extraargs);
+  }
   if (strchr(options, 'L'))
     treatstackoption(L, L1, "activelines");
   if (strchr(options, 'f'))
@@ -362,6 +402,24 @@ static char *unmakemask (int mask, char *smask) {
 }
 
 
+/*
+** Get/create table in the registry that keeps function hooks for
+** different threads.
+*/
+static void gethooktable (lua_State *L) {
+  if (lua_getfield(L, LUA_REGISTRYINDEX, HOOKKEY) == LUA_TNIL) {
+    lua_createtable(L, 0, 2);  /* 1 field for '__mode' and 1 for the thread */
+    lua_pushliteral(L, "k");
+    lua_setfield(L, -2, "__mode");  /** hooktable.__mode = "k" */
+    lua_pushvalue(L, -1);
+    lua_setmetatable(L, -2);  /* metatable(hooktable) = hooktable */
+    lua_pushvalue(L, -1);  /* to store it and leave a copy on the stack */
+    lua_setfield(L, LUA_REGISTRYINDEX, HOOKKEY);  /* store it in the registry */
+  }
+  /* else table already on the stack */
+}
+
+
 static int db_sethook (lua_State *L) {
   int arg, mask, count;
   lua_Hook func;
@@ -376,15 +434,8 @@ static int db_sethook (lua_State *L) {
     count = (int)luaL_optinteger(L, arg + 3, 0);
     func = hookf; mask = makemask(smask, count);
   }
-  if (!luaL_getsubtable(L, LUA_REGISTRYINDEX, HOOKKEY)) {
-    /* table just created; initialize it */
-    lua_pushliteral(L, "k");
-    lua_setfield(L, -2, "__mode");  /** hooktable.__mode = "k" */
-    lua_pushvalue(L, -1);
-    lua_setmetatable(L, -2);  /* metatable(hooktable) = hooktable */
-  }
-  checkstack(L, L1, 1);
-  lua_pushthread(L1); lua_xmove(L1, L, 1);  /* key (thread) */
+  gethooktable(L);
+  pushthread(L, L1);  /* key (thread) */
   lua_pushvalue(L, arg + 1);  /* value (hook function) */
   lua_rawset(L, -3);  /* hooktable[L1] = new Lua hook */
   lua_sethook(L1, func, mask, count);
@@ -406,8 +457,7 @@ static int db_gethook (lua_State *L) {
     lua_pushliteral(L, "external hook");
   else {  /* hook table must exist */
     lua_getfield(L, LUA_REGISTRYINDEX, HOOKKEY);
-    checkstack(L, L1, 1);
-    lua_pushthread(L1); lua_xmove(L1, L, 1);
+    pushthread(L, L1);
     lua_rawget(L, -2);   /* 1st result = hooktable[L1] */
     lua_remove(L, -2);  /* remove hook table */
   }
@@ -424,7 +474,7 @@ static int db_debug (lua_State *L) {
     if (fgets(buffer, sizeof(buffer), stdin) == NULL ||
         strcmp(buffer, "cont\n") == 0)
       return 0;
-    if (luaL_loadbuffer(L, buffer, strlen(buffer), "=(debug command)") ||
+    if (luaL_loadbufferx(L, buffer, strlen(buffer), "=(debug command)", "t") ||
         lua_pcall(L, 0, 0, 0))
       lua_writestringerror("%s\n", luaL_tolstring(L, -1, NULL));
     lua_settop(L, 0);  /* remove eventual returns */
@@ -446,14 +496,6 @@ static int db_traceback (lua_State *L) {
 }
 
 
-static int db_setcstacklimit (lua_State *L) {
-  int limit = (int)luaL_checkinteger(L, 1);
-  int res = lua_setcstacklimit(L, limit);
-  lua_pushinteger(L, res);
-  return 1;
-}
-
-
 static const luaL_Reg dblib[] = {
   {"debug", db_debug},
   {"getuservalue", db_getuservalue},
@@ -471,7 +513,6 @@ static const luaL_Reg dblib[] = {
   {"setmetatable", db_setmetatable},
   {"setupvalue", db_setupvalue},
   {"traceback", db_traceback},
-  {"setcstacklimit", db_setcstacklimit},
   {NULL, NULL}
 };
 

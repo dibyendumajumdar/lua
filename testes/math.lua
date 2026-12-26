@@ -1,10 +1,17 @@
 -- $Id: testes/math.lua $
--- See Copyright Notice in file all.lua
+-- See Copyright Notice in file lua.h
 
 print("testing numbers and math lib")
 
-local minint <const> = math.mininteger
-local maxint <const> = math.maxinteger
+local math = require "math"
+local string = require "string"
+
+global none
+
+global<const> print, assert, pcall, type, pairs, load, rawget
+global<const> tonumber, tostring, select, _G
+
+local<const> minint, maxint = math.mininteger, math.maxinteger
 
 local intbits <const> = math.floor(math.log(maxint, 2) + 0.5) + 1
 assert((1 << intbits) == 0)
@@ -22,6 +29,18 @@ do
   end
 end
 
+
+-- maximum exponent for a floating-point number
+local maxexp = 0
+do
+  local p = 2.0
+  while p < math.huge do
+    maxexp = maxexp + 1
+    p = p + p
+  end
+end
+
+
 local function isNaN (x)
   return (x ~= x)
 end
@@ -34,8 +53,8 @@ do
   local x = 2.0^floatbits
   assert(x > x - 1.0 and x == x + 1.0)
 
-  print(string.format("%d-bit integers, %d-bit (mantissa) floats",
-                       intbits, floatbits))
+  local msg = "  %d-bit integers, %d-bit*2^%d floats"
+  print(string.format(msg, intbits, floatbits, maxexp))
 end
 
 assert(math.type(0) == "integer" and math.type(0.0) == "float"
@@ -50,7 +69,7 @@ end
 local msgf2i = "number.* has no integer representation"
 
 -- float equality
-function eq (a,b,limit)
+local function eq (a,b,limit)
   if not limit then
     if floatbits >= 50 then limit = 1E-11
     else limit = 1E-5
@@ -62,7 +81,7 @@ end
 
 
 -- equality with types
-function eqT (a,b)
+local function eqT (a,b)
   return a == b and math.type(a) == math.type(b)
 end
 
@@ -83,7 +102,7 @@ end
 do
   local x = -1
   local mz = 0/x   -- minus zero
-  t = {[0] = 10, 20, 30, 40, 50}
+  local t = {[0] = 10, 20, 30, 40, 50}
   assert(t[mz] == t[0] and t[-0] == t[0])
 end
 
@@ -172,7 +191,7 @@ do
   for i = -3, 3 do    -- variables avoid constant folding
       for j = -3, 3 do
         -- domain errors (0^(-n)) are not portable
-        if not _port or i ~= 0 or j > 0 then
+        if not _ENV._port or i ~= 0 or j > 0 then
           assert(eq(i^j, 1 / i^(-j)))
        end
     end
@@ -366,6 +385,12 @@ do
   assert(minint == load("return " .. minint)())
   assert(eqT(maxint, load("return " .. maxint)()))
 
+  -- limit for integer encoding in binary chunks
+  -- (~(-1 >> 1) is optimized by the compiler as minint, which is
+  -- then encoded in a binary chunk as max unsigned)
+  local f = string.dump(function () return  ~(-1 >> 1) end)
+  assert(load(f)() == minint)
+
   assert(eqT(10000000000000000000000.0, 10000000000000000000000))
   assert(eqT(-10000000000000000000000.0, -10000000000000000000000))
 end
@@ -418,21 +443,24 @@ for i = 2,36 do
   assert(tonumber('\t10000000000\t', i) == i10)
 end
 
-if not _soft then
+if not _ENV._soft then
   -- tests with very long numerals
   assert(tonumber("0x"..string.rep("f", 13)..".0") == 2.0^(4*13) - 1)
-  assert(tonumber("0x"..string.rep("f", 150)..".0") == 2.0^(4*150) - 1)
-  assert(tonumber("0x"..string.rep("f", 300)..".0") == 2.0^(4*300) - 1)
-  assert(tonumber("0x"..string.rep("f", 500)..".0") == 2.0^(4*500) - 1)
-  assert(tonumber('0x3.' .. string.rep('0', 1000)) == 3)
-  assert(tonumber('0x' .. string.rep('0', 1000) .. 'a') == 10)
   assert(tonumber('0x0.' .. string.rep('0', 13).."1") == 2.0^(-4*14))
+  assert(tonumber("0x"..string.rep("f", 150)..".0") == 2.0^(4*150) - 1)
   assert(tonumber('0x0.' .. string.rep('0', 150).."1") == 2.0^(-4*151))
   assert(tonumber('0x0.' .. string.rep('0', 300).."1") == 2.0^(-4*301))
+  assert(tonumber("0x"..string.rep("f", 300)..".0") == 2.0^(4*300) - 1)
   assert(tonumber('0x0.' .. string.rep('0', 500).."1") == 2.0^(-4*501))
+  assert(tonumber("0x"..string.rep("f", 500)..".0") == 2.0^(4*500) - 1)
+  if tonumber("1." .. string.rep('0', 1000)) then
+    -- test longer numerals if supported
+    assert(tonumber('0x3.' .. string.rep('0', 1000)) == 3)
+    assert(tonumber('0x' .. string.rep('0', 1000) .. 'a') == 10)
 
-  assert(tonumber('0xe03' .. string.rep('0', 1000) .. 'p-4000') == 3587.0)
-  assert(tonumber('0x.' .. string.rep('0', 1000) .. '74p4004') == 0x7.4)
+    assert(tonumber('0xe03' .. string.rep('0', 1000) .. 'p-4000') == 3587.0)
+    assert(tonumber('0x.' .. string.rep('0', 1000) .. '74p4004') == 0x7.4)
+  end
 end
 
 -- testing 'tonumber' for invalid formats
@@ -510,6 +538,14 @@ assert(0xa.aP4 == 0XAA)
 assert(0x4P-2 == 1)
 assert(0x1.1 == '0x1.' + '+0x.1')
 assert(0Xabcdef.0 == 0x.ABCDEFp+24)
+
+-- bug in internal implementation of hexadecimal floats:
+-- Overflows when computing exponent
+assert(0x1p99999999999999999999999999999999999999 == math.huge)
+assert(tonumber("-0x1p99999999999999999999999999999999999999") == -math.huge)
+assert(0x1p-99999999999999999999999999999999999999 == 0)
+assert(0x10000000000000000000000000000000000p2147483629 == math.huge)
+assert(0x0.00000000000000000000000000000000001p-2147483629 == 0)
 
 
 assert(1.1 == 1.+.1)
@@ -620,7 +656,7 @@ assert(maxint % -2 == -1)
 
 -- non-portable tests because Windows C library cannot compute 
 -- fmod(1, huge) correctly
-if not _port then
+if not _ENV._port then
   local function anan (x) assert(isNaN(x)) end   -- assert Not a Number
   anan(0.0 % 0)
   anan(1.3 % 0)
@@ -664,6 +700,37 @@ assert(eq(math.log(2, 2), 1))
 assert(eq(math.log(9, 3), 2))
 assert(eq(math.exp(0), 1))
 assert(eq(math.sin(10), math.sin(10%(2*math.pi))))
+
+
+do  print("testing ldexp/frexp")
+  global ipairs
+  for _, x in ipairs{0, 10, 32, -math.pi, 1e10, 1e-10, math.huge, -math.huge} do
+    local m, p = math.frexp(x)
+    assert(math.ldexp(m, p) == x)
+    local am = math.abs(m)
+    assert(m == x or (0.5 <= am and am < 1))
+  end
+
+end
+
+
+if rawget(_G, "T") then  print("testing internal log2 function")
+  global <const> T
+  local function checklog (x)
+    assert(T.log2(x) == math.ceil(math.log(x, 2)))
+    assert(T.log2(x + 1) - 1 == math.floor(math.log(x, 2)))
+  end
+  for i = 1, 253 do checklog(i) end
+  -- test values around powers of two, starting at 254, up to 2^31+2 for
+  -- 64-bit Lua and 2^20+2 for 32-bit Lua. (log doesn't have precision
+  -- enough for higher values when using floats.)
+  local limit =
+      (string.packsize("n") >= 8 and string.packsize("j") >= 8) and 31 or 20
+  for e = 8, limit do
+    local base = (1 << e)
+    for j = -2, 2 do checklog(base + j) end
+  end
+end
 
 
 assert(tonumber(' 1.3e-2 ') == 1.3e-2)
@@ -767,6 +834,7 @@ assert(a == '10' and b == '20')
 
 do
   print("testing -0 and NaN")
+  global rawset, undef
   local mz <const> = -0.0
   local z <const> = 0.0
   assert(mz == z)
@@ -800,10 +868,19 @@ do
   local a1, a2, a3, a4, a5 = 0, 0, "\0\0\0\0\0\0\0\0", 0, "\0\0\0\0\0\0\0\0"
   assert(a1 == a2 and a2 == a4 and a1 ~= a3)
   assert(a3 == a5)
+
+  -- Bug since 5.4: Results differ for constant 0 versus variable 0;
+  -- (mz - 0) should be -0.0, but it resulted in +0.0
+  local zi = 0
+  assert(1/(mz - 0) == 1/(mz - zi))
 end
 
 
-print("testing 'math.random'")
+--
+-- [[==================================================================
+      print("testing 'math.random'")
+-- -===================================================================
+--
 
 local random, max, min = math.random, math.max, math.min
 
@@ -1019,6 +1096,91 @@ assert(not pcall(random, minint + 1, minint))
 assert(not pcall(random, maxint, maxint - 1))
 assert(not pcall(random, maxint, minint))
 
+-- ]]==================================================================
+
+
+--
+-- [[==================================================================
+    print("testing precision of 'tostring'")
+-- -===================================================================
+--
+
+-- number of decimal digits supported by float precision
+local decdig = math.floor(floatbits * math.log(2, 10))
+print(string.format("  %d-digit float numbers with full precision",
+                    decdig))
+-- number of decimal digits supported by integer precision
+local Idecdig = math.floor(math.log(maxint, 10))
+print(string.format("  %d-digit integer numbers with full precision",
+                    Idecdig))
+
+do
+  -- Any number should print so that reading it back gives itself:
+  -- tonumber(tostring(x)) == x
+
+  -- Mersenne fractions
+  local p = 1.0
+  for i = 1, maxexp do
+    p = p + p
+    local x = 1 / (p - 1)
+    assert(x == tonumber(tostring(x)))
+  end
+
+  -- some random numbers in [0,1)
+  for i = 1, 100 do
+    local x = math.random()
+    assert(x == tonumber(tostring(x)))
+  end
+
+  -- different numbers should print differently.
+  -- check pairs of floats with minimum detectable difference
+  local p = floatbits - 1
+  global ipairs
+  for i = 1, maxexp - 1 do
+    for _, i in ipairs{-i, i} do
+      local x = 2^i
+      local diff = 2^(i - p)   -- least significant bit for 'x'
+      local y = x + diff
+      local fy = tostring(y)
+      assert(x ~= y and tostring(x) ~= fy)
+      assert(tonumber(fy) == y)
+    end
+  end
+
+
+  -- "reasonable" numerals should be printed like themselves
+
+  -- create random float numerals with 5 digits, with a decimal point
+  -- inserted in all places. (With more than 5, things like "0.00001"
+  -- reformats like "1e-5".)
+  for i = 1, 1000 do
+    -- random numeral with 5 digits
+    local x = string.format("%.5d", math.random(0, 99999))
+    for i = 2, #x do
+      -- insert decimal point at position 'i'
+      local y = string.sub(x, 1, i - 1) .. "." .. string.sub(x, i, -1)
+      y = string.gsub(y, "^0*(%d.-%d)0*$", "%1")   -- trim extra zeros
+      assert(y == tostring(tonumber(y)))
+    end
+  end
+
+  -- all-random floats
+  local Fsz = string.packsize("n")   -- size of floats in bytes
+
+  for i = 1, 400 do
+    local s = ""   -- a random string of bits
+    while #s < Fsz do   -- make 's' long enough
+      s = s .. string.pack("j", math.random(0))
+    end
+    local n = string.unpack("n", s)   -- read 's' as a float
+    s = tostring(n)
+    if string.find(s, "^%-?%d") then   -- avoid NaN, inf, -inf
+      assert(tonumber(s) == n)
+    end
+  end
+
+end
+-- ]]==================================================================
 
 
 print('OK')
