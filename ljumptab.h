@@ -80,6 +80,7 @@ static const void *const disptab[NUM_OPCODES] = {
 &&L_OP_LEN,
 &&L_OP_CONCAT,
 &&L_OP_CLOSE,
+&&L_OP_DEFER,
 &&L_OP_TBC,
 &&L_OP_JMP,
 &&L_OP_EQ,
