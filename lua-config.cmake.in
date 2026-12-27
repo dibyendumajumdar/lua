@@ -51,11 +51,7 @@ endif()
 set(LUALIB ${LUA_LIBRARIES})
 
 # LUADIR - LUA_PATH
-if (USE_LUA53)
-  set(LUADIR "${LUA_LIBDIR}/../share/lua/5.3")
-else()
-  set(LUADIR "${LUA_LIBDIR}/../share/lua/5.3")
-endif()
+set(LUADIR "${LUA_LIBDIR}/../share/lua/5.4")
 
 set(LUA "${LUA_EXE}")
 
