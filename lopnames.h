@@ -68,6 +68,7 @@ static const char *const opnames[] = {
   "LEN",
   "CONCAT",
   "CLOSE",
+  "DEFER",
   "TBC",
   "JMP",
   "EQ",

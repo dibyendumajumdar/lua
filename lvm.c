@@ -1598,10 +1598,15 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         Protect(luaF_close(L, ra, LUA_OK, 1));
         vmbreak;
       }
+      vmcase(OP_DEFER) {
+        StkId ra = RA(i);
+        halfProtect(luaF_newtbcupval(L, ra, 1));
+        vmbreak;
+      }
       vmcase(OP_TBC) {
         StkId ra = RA(i);
         /* create new to-be-closed upvalue */
-        halfProtect(luaF_newtbcupval(L, ra));
+        halfProtect(luaF_newtbcupval(L, ra, 0));
         vmbreak;
       }
       vmcase(OP_JMP) {
@@ -1818,7 +1823,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
       vmcase(OP_TFORPREP) {
        StkId ra = RA(i);
         /* create to-be-closed upvalue (if needed) */
-        halfProtect(luaF_newtbcupval(L, ra + 3));
+        halfProtect(luaF_newtbcupval(L, ra + 3, 0));
         pc += GETARG_Bx(i);
         i = *(pc++);  /* go to next instruction */
         lua_assert(GET_OPCODE(i) == OP_TFORCALL && ra == RA(i));

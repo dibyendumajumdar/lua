@@ -150,6 +150,7 @@ typedef union StackValue {
   struct {
     TValuefields;
     unsigned short delta;
+    lu_byte deferred;  /* deferred closure instead of a __close method */
   } tbclist;
 } StackValue;
 

@@ -100,6 +100,20 @@ UpVal *luaF_findupval (lua_State *L, StkId level) {
 
 
 /*
+** Call a deferred closure with the error object (or nil on normal exit).
+** Deferred calls are deliberately non-yielding, as in the earlier patch.
+** (This function assumes EXTRA_STACK.)
+*/
+static void calldefermethod (lua_State *L, TValue *func, TValue *err) {
+  StkId top = L->top.p;
+  setobj2s(L, top, func);  /* will call deferred closure... */
+  setobj2s(L, top + 1, err);  /* with error msg. as 1st argument */
+  L->top.p = top + 2;  /* add function and argument */
+  luaD_callnoyield(L, top, 0);
+}
+
+
+/*
 ** Call closing method for object 'obj' with error message 'err'. The
 ** boolean 'yy' controls whether the call is yieldable.
 ** (This function assumes EXTRA_STACK.)
@@ -149,7 +163,10 @@ static void prepcallclosemth (lua_State *L, StkId level, int status, int yy) {
     errobj = s2v(level + 1);  /* error object goes after 'uv' */
     luaD_seterrorobj(L, status, level + 1);  /* set error object */
   }
-  callclosemethod(L, uv, errobj, yy);
+  if (level->tbclist.deferred)
+    calldefermethod(L, uv, errobj);
+  else
+    callclosemethod(L, uv, errobj, yy);
 }
 
 
@@ -165,16 +182,22 @@ static void prepcallclosemth (lua_State *L, StkId level, int status, int yy) {
 /*
 ** Insert a variable in the list of to-be-closed variables.
 */
-void luaF_newtbcupval (lua_State *L, StkId level) {
+void luaF_newtbcupval (lua_State *L, StkId level, int deferred) {
   lua_assert(level > L->tbclist.p);
-  if (l_isfalse(s2v(level)))
-    return;  /* false doesn't need to be closed */
-  checkclosemth(L, level);  /* value must have a close method */
+  if (!deferred) {
+    if (l_isfalse(s2v(level)))
+      return;  /* false doesn't need to be closed */
+    checkclosemth(L, level);  /* value must have a close method */
+  }
+  else
+    lua_assert(ttisfunction(s2v(level)));
   while (cast_uint(level - L->tbclist.p) > MAXDELTA) {
     L->tbclist.p += MAXDELTA;  /* create a dummy node at maximum delta */
     L->tbclist.p->tbclist.delta = 0;
+    L->tbclist.p->tbclist.deferred = 0;
   }
   level->tbclist.delta = cast(unsigned short, level - L->tbclist.p);
+  level->tbclist.deferred = cast_byte(deferred);
   L->tbclist.p = level;
 }
 
